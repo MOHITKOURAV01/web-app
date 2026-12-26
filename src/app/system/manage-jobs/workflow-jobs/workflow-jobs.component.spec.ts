@@ -205,4 +205,101 @@ describe('WorkflowJobsComponent', () => {
     expect(rows()).toHaveLength(2);
     expect(button('Apply Changes')).toBeUndefined();
   });
+
+  describe('when another job is selected', () => {
+    const LOAN = 'LOAN_CLOSE_OF_BUSINESS';
+    const WORKING_CAPITAL = 'WORKING_CAPITAL_LOAN_CLOSE_OF_BUSINESS';
+    let answers: { [job: string]: Subject<any> };
+
+    beforeEach(() => {
+      answers = { [LOAN]: new Subject<any>(), [WORKING_CAPITAL]: new Subject<any>() };
+      systemService.getWorkflowJobSteps.mockImplementation((job: string) => answers[job]);
+    });
+
+    /** Selects a job as the Job Name field does. */
+    function selectJob(job: string) {
+      fixture.debugElement.query(By.css('mat-select')).triggerEventHandler('selectionChange', { value: job });
+    }
+
+    async function answer(job: string, ...names: string[]) {
+      answers[job].next({ businessSteps: names.map((stepName, index) => ({ stepName, order: index + 1 })) });
+      await refresh();
+    }
+
+    async function deleteFirstStep() {
+      dialogClosed = new Subject<any>();
+      component.removeJobStep(0);
+      dialogClosed.next({ delete: true });
+      await refresh();
+    }
+
+    it('ignores a late answer for the previous job', async () => {
+      selectJob(LOAN);
+      selectJob(WORKING_CAPITAL);
+      await answer(WORKING_CAPITAL, 'WC_BREACH', 'WC_FEE');
+      await answer(LOAN, 'APPLY_CHARGE', 'CHECK_DUE');
+
+      expect(rows()).toEqual([
+        'WC_BREACH',
+        'WC_FEE'
+      ]);
+
+      await deleteFirstStep();
+      button('Apply Changes').click();
+
+      expect(systemService.putWorkflowJobSteps).toHaveBeenCalledTimes(1);
+      expect(systemService.putWorkflowJobSteps).toHaveBeenCalledWith(WORKING_CAPITAL, {
+        businessSteps: [{ stepName: 'WC_FEE', order: 1 }]
+      });
+    });
+
+    it('removes the steps and the unsaved changes of the previous job', async () => {
+      selectJob(LOAN);
+      await answer(LOAN, 'APPLY_CHARGE', 'CHECK_DUE');
+      await deleteFirstStep();
+      expect(button('Apply Changes')).toBeTruthy();
+
+      selectJob(WORKING_CAPITAL);
+      await refresh();
+      expect(rows()).toEqual([]);
+      expect(button('Apply Changes')).toBeUndefined();
+
+      await answer(WORKING_CAPITAL, 'WC_BREACH');
+      expect(rows()).toEqual(['WC_BREACH']);
+      expect(button('Apply Changes')).toBeUndefined();
+    });
+
+    it('does not show Apply Changes when a save of the previous job fails', async () => {
+      const saved = new Subject<any>();
+      systemService.putWorkflowJobSteps.mockReturnValueOnce(saved);
+      selectJob(LOAN);
+      await answer(LOAN, 'APPLY_CHARGE', 'CHECK_DUE');
+      await deleteFirstStep();
+      button('Apply Changes').click();
+
+      selectJob(WORKING_CAPITAL);
+      await answer(WORKING_CAPITAL, 'WC_BREACH');
+      saved.error(new Error('The save failed'));
+      await refresh();
+
+      expect(button('Apply Changes')).toBeUndefined();
+    });
+
+    it('does not open the Link Job Step dialog of the previous job', async () => {
+      const available = new Subject<any>();
+      systemService.getAvailablesJobSteps.mockReturnValue(available);
+      const open = jest.spyOn(TestBed.inject(MatDialog), 'open');
+      selectJob(LOAN);
+      await answer(LOAN, 'APPLY_CHARGE');
+      button('Link Job Step').click();
+
+      selectJob(WORKING_CAPITAL);
+      await answer(WORKING_CAPITAL, 'WC_BREACH');
+      available.next({ availableBusinessSteps: [{ stepName: 'UPDATE_ARREARS', stepDescription: 'Update arrears' }] });
+      available.complete();
+      await refresh();
+
+      expect(open).not.toHaveBeenCalled();
+    });
+  });
 });

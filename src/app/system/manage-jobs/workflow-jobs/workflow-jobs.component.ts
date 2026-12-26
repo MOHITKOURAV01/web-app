@@ -23,6 +23,7 @@ import {
   MatRow
 } from '@angular/material/table';
 import { TranslateService } from '@ngx-translate/core';
+import { Subscription } from 'rxjs';
 import { DeleteDialogComponent } from 'app/shared/delete-dialog/delete-dialog.component';
 import { FormDialogComponent } from 'app/shared/form-dialog/form-dialog.component';
 import { FormfieldBase } from 'app/shared/form-dialog/formfield/model/formfield-base';
@@ -81,6 +82,9 @@ export class WorkflowJobsComponent implements OnInit {
 
   jobName = new UntypedFormControl('', Validators.required);
 
+  /** Pending request for the steps of the selected job. */
+  private stepsRequest?: Subscription;
+
   @ViewChild('table') table: MatTable<JobStep>;
 
   /** Columns to be displayed in the table. */
@@ -108,7 +112,14 @@ export class WorkflowJobsComponent implements OnInit {
    * @param {string} jobName Value to Workflow Job name.
    */
   getWorkflowJobSteps(jobName: string) {
-    this.systemService.getWorkflowJobSteps(jobName).subscribe((data: any) => {
+    // A late answer for the previous job must not replace the steps of this one.
+    this.stepsRequest?.unsubscribe();
+    // Nothing of the previous job may stay on the page, or it could be saved to the wrong job.
+    this.jobStepName = null;
+    this.jobStepsData = [];
+    this.jobStepsDataBase = this.jobStepsData;
+    this.stepOrderHasChanged = false;
+    this.stepsRequest = this.systemService.getWorkflowJobSteps(jobName).subscribe((data: any) => {
       this.jobStepName = jobName;
       this.jobStepsData = data.businessSteps.sort(function (a: JobStep, b: JobStep) {
         return a.order - b.order;
@@ -150,11 +161,16 @@ export class WorkflowJobsComponent implements OnInit {
   addJobStep() {
     if (this.jobStepName != null) {
       const jobDatas = this.jobStepName.split('_');
+      const loadedSteps = this.jobStepsDataBase;
       this.jobAvailableStepsData = [];
       this.systemService
         .getAvailablesJobSteps(jobDatas[0])
         .toPromise()
         .then((jobData) => {
+          // Another job was selected in the meantime.
+          if (this.jobStepsDataBase !== loadedSteps) {
+            return;
+          }
           this.jobAvailableStepsData = jobData.availableBusinessSteps.sort(function (a: any, b: any) {
             return a.stepName - b.stepName;
           });
@@ -215,10 +231,14 @@ export class WorkflowJobsComponent implements OnInit {
 
     // Cleared before the request, so a change made while it is pending still shows Apply Changes.
     this.stepOrderHasChanged = false;
+    const loadedSteps = this.jobStepsDataBase;
     this.systemService.putWorkflowJobSteps(this.jobStepName, payload).subscribe({
       error: () => {
-        this.stepOrderHasChanged = true;
-        this.cdr.markForCheck();
+        // The failed changes are gone when another job was selected in the meantime.
+        if (this.jobStepsDataBase === loadedSteps) {
+          this.stepOrderHasChanged = true;
+          this.cdr.markForCheck();
+        }
       }
     });
   }
